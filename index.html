@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-UcrdLjvdPH8SrSB9Pq9YOaPP6kRT9OQlYTBO9KKHafg=' 'sha256-gf+v4Tw34bJXk7Ag1Eb02XOblJ2tt/n3nXCaDK14HC8=' 'sha256-/qvfMJdw7SS7oxpUZ4Ns3Iz2OccFryfVK1hbBBu4Uns=' 'sha256-W1eZ5vjGgGYyB6xbQu4U7tKkBvp69I9QwVTwwLFWaUY=' 'sha256-9PIwSH0ttgu34rKdj8f9m4YpPejanN4IMW53WEsk9W4='; style-src 'unsafe-inline'; font-src data:; img-src 'self' data: blob:; manifest-src 'self'; worker-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-+LwMbGlXEB/FcH0PXtl3g4vD/O/nWufT1ills0T5vtE=' 'sha256-gf+v4Tw34bJXk7Ag1Eb02XOblJ2tt/n3nXCaDK14HC8=' 'sha256-/qvfMJdw7SS7oxpUZ4Ns3Iz2OccFryfVK1hbBBu4Uns=' 'sha256-W1eZ5vjGgGYyB6xbQu4U7tKkBvp69I9QwVTwwLFWaUY=' 'sha256-9PIwSH0ttgu34rKdj8f9m4YpPejanN4IMW53WEsk9W4='; style-src 'unsafe-inline'; font-src data:; img-src 'self' data: blob:; manifest-src 'self'; worker-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Extrato</title>
 <meta name="description" content="Controle financeiro que funciona no próprio aparelho: compras, faturas por ciclo, parcelas, contas fixas, metas e fechamento do mês.">
@@ -4367,7 +4367,8 @@ function adivinharCategoria(desc) {
 /* Os dados ficam só neste navegador. A ordem de tentativa é IndexedDB, localStorage e, por último,
    só a memória (nesse caso um aviso vermelho fica na tela). Nada é enviado para servidor nenhum. */
 var BANCO = "extrato-app",
-  BANCO_VERSAO = 1;
+  BANCO_VERSAO = 1,
+  LIMITE_GRAVAR = 5000;
 
 /* Controle interno, guardado junto com os dados. alteradoEm e apagados permitem juntar dois aparelhos sem duplicar. */
 var controle = novoControle();
@@ -4391,7 +4392,7 @@ function banner(msg) {
 }
 
 /* Cada banco tem ler() e gravar(operacoes). Uma chamada de gravar vale inteira ou não vale nada. */
-function abrirIndexedDB() {
+function abrirIndexedDB(soConexao) {
   return new Promise(function (ok, no) {
     if (!window.indexedDB) return no(new Error("IndexedDB indisponível"));
     var limite = setTimeout(function () {
@@ -4415,7 +4416,7 @@ function abrirIndexedDB() {
       db.onversionchange = function () {
         db.close();
       };
-      ok(bancoIndexedDB(db));
+      ok(soConexao ? db : bancoIndexedDB(db));
     };
   });
 }
@@ -4445,25 +4446,46 @@ function bancoIndexedDB(db) {
         };
       });
     },
+    /* Outra aba congelada pelo celular pode segurar o banco. Passou do limite: cancela, reconecta e tenta mais uma vez. */
     gravar: function (ops) {
-      return new Promise(function (ok, no) {
-        var tx = db.transaction(["compras", "entradas", "geral"], "readwrite");
-        tx.oncomplete = function () {
-          ok();
-        };
-        tx.onerror = tx.onabort = function () {
-          no(tx.error || new Error("gravação cancelada"));
-        };
-        ops.forEach(function (o) {
-          var s = tx.objectStore(o.em);
-          if (o.fazer === "limpar") s.clear();
-          else if (o.fazer === "apagar") s.delete(o.id);
-          else if (o.em === "geral") s.put(o.valor, o.id);
-          else s.put(o.valor);
+      return tentarGravar(ops).catch(function (e) {
+        if (e && e.name === "QuotaExceededError") throw e;
+        return abrirIndexedDB(true).then(function (novo) {
+          try {
+            db.close();
+          } catch (x) {}
+          db = novo;
+          return tentarGravar(ops);
         });
       });
     }
   };
+  function tentarGravar(ops) {
+    return new Promise(function (ok, no) {
+      var tx = db.transaction(["compras", "entradas", "geral"], "readwrite"),
+        limite = setTimeout(function () {
+          no(new Error("o banco não respondeu"));
+          try {
+            tx.abort();
+          } catch (x) {}
+        }, LIMITE_GRAVAR);
+      tx.oncomplete = function () {
+        clearTimeout(limite);
+        ok();
+      };
+      tx.onerror = tx.onabort = function () {
+        clearTimeout(limite);
+        no(tx.error || new Error("gravação cancelada"));
+      };
+      ops.forEach(function (o) {
+        var s = tx.objectStore(o.em);
+        if (o.fazer === "limpar") s.clear();
+        else if (o.fazer === "apagar") s.delete(o.id);
+        else if (o.em === "geral") s.put(o.valor, o.id);
+        else s.put(o.valor);
+      });
+    });
+  }
 }
 function bancoLocalStorage() {
   var ler = function () {
@@ -4531,7 +4553,7 @@ function avisoSalvar(erro) {
   var cheio = erro.name === "QuotaExceededError";
   document.getElementById("erro-salvar-txt").textContent = cheio
     ? "O espaço deste navegador acabou e a última mudança não foi salva. Baixe um backup antes de fechar."
-    : "Não consegui salvar neste navegador. O que você mudou agora some se fechar a página. Baixe um backup antes de sair.";
+    : "Não consegui salvar. Se o Extrato estiver aberto em outra aba, feche a outra e toque em Salvar de novo. Não feche esta tela antes disso, ou baixe um backup.";
 }
 window.addEventListener("beforeunload", function (e) {
   if (falhaAoSalvar) {
@@ -4559,28 +4581,43 @@ function semDados() {
 
 function criarStore(banco) {
   var canal = null,
-    espera = null;
+    espera = null,
+    reler = false,
+    pendentes = [];
   try {
     canal = new BroadcastChannel(BANCO);
     canal.onmessage = function () {
-      banco.ler().then(function (d) {
-        carregarNaTela(d);
-        renderAll();
-      });
+      reler = true;
+      relerSeVisivel();
     };
+    document.addEventListener("visibilitychange", relerSeVisivel);
   } catch (e) {}
+  /* aba escondida não lê: se o celular a congelasse no meio, travaria quem está em uso */
+  function relerSeVisivel() {
+    if (!reler || document.hidden || pendentes.length) return;
+    reler = false;
+    banco.ler().then(function (d) {
+      carregarNaTela(d);
+      renderAll();
+    });
+  }
   /* várias gravações seguidas redesenham a tela uma vez só */
   function redesenhar() {
     clearTimeout(espera);
     espera = setTimeout(renderAll, 0);
   }
-  function gravar(ops) {
-    return banco.gravar(ops).then(
+  /* o que falhou fica em pendentes e vai junto na próxima gravação */
+  function gravar(ops, trocaTudo) {
+    var antes = pendentes,
+      levadas = trocaTudo ? [] : antes;
+    pendentes = [];
+    return banco.gravar(levadas.concat(ops)).then(
       function () {
         if (falhaAoSalvar) avisoSalvar(null);
         if (canal) canal.postMessage("mudou");
       },
       function (e) {
+        pendentes = antes.concat(trocaTudo ? [] : ops, pendentes);
         avisoSalvar(e || new Error());
         throw e;
       }
@@ -4665,7 +4702,7 @@ function criarStore(banco) {
         ops.push({ em: "entradas", valor: x });
       });
       ops.push({ em: "geral", id: "config", valor: d.config }, opControle());
-      return gravar(ops).then(
+      return gravar(ops, true).then(
         function () {
           return banco.ler().then(function (l) {
             carregarNaTela(l);
@@ -4684,11 +4721,14 @@ function criarStore(banco) {
       });
     },
     apagarTudo: function () {
-      return gravar([
-        { em: "compras", fazer: "limpar" },
-        { em: "entradas", fazer: "limpar" },
-        { em: "geral", fazer: "limpar" }
-      ]).then(function () {
+      return gravar(
+        [
+          { em: "compras", fazer: "limpar" },
+          { em: "entradas", fazer: "limpar" },
+          { em: "geral", fazer: "limpar" }
+        ],
+        true
+      ).then(function () {
         carregarNaTela({});
         renderAll();
       });
@@ -5136,6 +5176,7 @@ function openConfirm(r, comp) {
   cRq.value = comp && comp.reembolso ? comp.reembolso.quem : "";
   cRv.value = comp && comp.reembolso && comp.reembolso.valor != null ? comp.reembolso.valor : "";
   document.getElementById("c-adv").open = mesManual || !!(comp && comp.reembolso);
+  idTentativa = null;
   confirmBox.hidden = false;
   updateConfirm();
   var first = [cValor, cDesc].find(function (el) {
@@ -5151,7 +5192,10 @@ function openConfirm(r, comp) {
     });
   }, 60);
 }
+/* mesmo id ao tocar em Salvar de novo depois de uma falha: não duplica */
+var idTentativa = null;
 function closeConfirm() {
+  idTentativa = null;
   confirmBox.hidden = true;
   editing = null;
   mesManual = false;
@@ -5209,7 +5253,7 @@ cSave.addEventListener("click", async function () {
     if (existente) cat = existente;
     var card = selectedCard();
     var compra = {
-      id: editing ? editing.id : uid(),
+      id: editing ? editing.id : (idTentativa = idTentativa || uid()),
       descricao: desc,
       categoria: cat,
       cartao: card ? card.nome : "",
@@ -12939,7 +12983,7 @@ document.getElementById("cp-baixar").addEventListener("click", baixarCopia);
 var FORMATO_BACKUP = 1,
   DIAS_LEMBRETE = 7,
   VOLTAS_SENHA = 600000,
-  VERSAO_APP = "9d9d79c2";
+  VERSAO_APP = "f6ffe597";
 var rsArquivo = null,
   rsDados = null;
 

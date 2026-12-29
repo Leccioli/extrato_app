@@ -1,5 +1,5 @@
 /* Guarda a página no aparelho para abrir sem internet. Só cuida dos arquivos do app: seus dados não passam por aqui. */
-var CACHE = "extrato-app-9d9d79c2";
+var CACHE = "extrato-app-f6ffe597";
 var ARQUIVOS = ["./", "./manifest.webmanifest", "./icones/icone-192.png", "./icones/icone-512.png"];
 
 self.addEventListener("install", function (e) {
