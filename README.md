@@ -24,4 +24,4 @@ One trade-off to know: if you clear the browser data, your records are gone. Bac
 
 ## Built with
 
-HTML, CSS and JavaScript as a Progressive Web App, with PDF.js for reading statements. Developed with AI assistance.
+HTML, CSS and JavaScript as a Progressive Web App, with PDF.js for reading statements. Claude wrote the code. I set the requirements, tested it and reported the bugs.
